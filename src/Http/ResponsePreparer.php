@@ -29,16 +29,17 @@ final readonly class ResponsePreparer
         ServerRequestInterface $request,
         ResponseInterface $response,
     ): ResponseInterface {
-        $response = $this->prepareByStatus($response);
+        if ($response->hasHeader('Transfer-Encoding') && $response->hasHeader('Content-Length')) {
+            $response = $response->withoutHeader('Content-Length');
+        }
 
-        // The Go server suppresses a HEAD body at the socket layer, but
-        // removing it here avoids transferring the bytes through Goridge.
-        return strtoupper($request->getMethod()) === 'HEAD'
-            ? $response->withBody($this->streamFactory->createStream())
-            : $response;
+        return $this->prepareByStatus(
+            $response,
+            $request->getMethod() === 'HEAD',
+        );
     }
 
-    private function prepareByStatus(ResponseInterface $response): ResponseInterface
+    private function prepareByStatus(ResponseInterface $response, bool $head): ResponseInterface
     {
         $status = $response->getStatusCode();
 
@@ -56,16 +57,31 @@ final readonly class ResponsePreparer
                 ->withBody($this->streamFactory->createStream());
         }
 
+        if ($head) {
+            return $this->prepareHead($response);
+        }
+
         return $this->prepareFull($response);
     }
 
     private function prepareBodyless(ResponseInterface $response): ResponseInterface
     {
-        if ($response->getStatusCode() !== 304) {
-            $response = $response->withoutHeader('Content-Location');
+        if ($response->getStatusCode() === 304) {
+            // Metadata describes the selected representation, not a 304 body.
+            // Preserve values supplied by the application; never infer them.
+            if ($response->hasHeader('Content-Length')) {
+                $response = $this->normalizeContentLength($response);
+            }
+
+            return $response
+                ->withoutHeader('X-Sendfile')
+                ->withoutHeader('X-Accel-Redirect')
+                ->withBody($this->streamFactory->createStream());
         }
 
         return $response
+            ->withoutHeader('Content-Location')
+            ->withoutHeader('Transfer-Encoding')
             ->withoutHeader('Content-Type')
             ->withoutHeader('Content-Length')
             ->withoutHeader('Content-Encoding')
@@ -77,54 +93,122 @@ final readonly class ResponsePreparer
             ->withBody($this->streamFactory->createStream());
     }
 
+    private function prepareHead(ResponseInterface $response): ResponseInterface
+    {
+        if ($response->hasHeader('Content-Length')) {
+            // It describes the corresponding GET representation, which is not
+            // necessarily present in the HEAD response body.
+            $response = $this->normalizeContentLength($response);
+        } elseif (!$response->hasHeader('Transfer-Encoding')) {
+            $body = $response->getBody();
+
+            // Do not consume a non-seekable stream to infer optional metadata.
+            if ($body->isSeekable() && ($size = $body->getSize()) !== null) {
+                $response = $response->withHeader('Content-Length', (string) $size);
+            }
+        }
+
+        return $response->withBody($this->streamFactory->createStream());
+    }
+
     private function prepareFull(ResponseInterface $response): ResponseInterface
     {
         $body = $response->getBody();
-        $supportsRanges = $body->isSeekable();
 
         if (!$body->isReadable()) {
             throw new InvalidArgumentException('RoadRunner response body must be readable.');
         }
 
-        if (!$body->isSeekable()) {
-            $body = $this->copyToSeekableStream($body);
+        $hasLength = $response->hasHeader('Content-Length');
+        if ($hasLength) {
+            $response = $this->normalizeContentLength($response);
+        }
+
+        $seekable = $body->isSeekable();
+        $size = $seekable ? $body->getSize() : null;
+
+        // A declared length must describe the actual transmitted bytes.
+        // Only materialize an unknown-size seekable stream if it declares
+        // a length; otherwise preserve streaming without a known length.
+        if (!$seekable || ($size === null && $hasLength)) {
+            if ($seekable) {
+                $body->rewind();
+            }
+
+            [$body, $size] = $this->copyToSeekableStream($body);
             $response = $response->withBody($body);
         }
 
-        $size = $body->getSize();
+        if ($hasLength) {
+            if ($response->getHeaderLine('Content-Length') !== (string) $size) {
+                throw new InvalidArgumentException('RoadRunner response Content-Length does not match the body size.');
+            }
 
-        if (
-            $size !== null
-            && !$response->hasHeader('Content-Length')
-            && !$response->hasHeader('Transfer-Encoding')
-        ) {
-            $response = $response->withHeader('Content-Length', (string) $size);
+            return $response;
         }
 
-        if (!$response->hasHeader('Accept-Ranges') && $size !== null && $supportsRanges) {
-            $response = $response->withHeader('Accept-Ranges', 'bytes');
+        if ($size !== null && !$response->hasHeader('Transfer-Encoding')) {
+            $response = $response->withHeader('Content-Length', (string) $size);
         }
 
         return $response;
     }
 
-    private function copyToSeekableStream(StreamInterface $source): StreamInterface
+    private function normalizeContentLength(ResponseInterface $response): ResponseInterface
+    {
+        $length = null;
+        foreach (explode(',', $response->getHeaderLine('Content-Length')) as $value) {
+            $value = trim($value, " \t");
+            if (preg_match('/\A[0-9]+\z/', $value) !== 1) {
+                throw new InvalidArgumentException('Invalid RoadRunner response Content-Length.');
+            }
+
+            $canonical = ltrim($value, '0');
+            $canonical = $canonical === '' ? '0' : $canonical;
+
+            if ($length !== null && $length !== $canonical) {
+                throw new InvalidArgumentException('Conflicting RoadRunner response Content-Length values.');
+            }
+
+            $length = $canonical;
+        }
+
+        return $response->withHeader('Content-Length', $length);
+    }
+
+    /** @return array{StreamInterface, int} */
+    private function copyToSeekableStream(StreamInterface $source): array
     {
         $target = $this->streamFactory->createStream();
+        $size = 0;
 
         while (!$source->eof()) {
             $chunk = $source->read(self::COPY_CHUNK_SIZE);
 
             if ($chunk === '') {
+                if (!$this->isAtEnd($source)) {
+                    throw new RuntimeException('RoadRunner response stream made no progress before EOF.');
+                }
+
                 break;
             }
 
             $this->writeAll($target, $chunk);
+            $size += strlen($chunk);
         }
 
         $target->rewind();
 
-        return $target;
+        return [$target, $size];
+    }
+
+    /**
+     * A read can change EOF even if the stream object remains the same.
+     * @phpstan-impure
+     */
+    private function isAtEnd(StreamInterface $source): bool
+    {
+        return $source->eof();
     }
 
     private function writeAll(StreamInterface $target, string $contents): void
