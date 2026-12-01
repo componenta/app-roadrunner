@@ -196,18 +196,25 @@ final class App implements HttpApplicationInterface
             $clean = false;
         }
 
-        try {
-            while (ob_get_level() > $outputBufferLevel) {
+        while (($level = ob_get_level()) > $outputBufferLevel) {
+            try {
                 if (!ob_end_clean()) {
                     throw new RuntimeException('Unable to close a request output buffer.');
                 }
-            }
+            } catch (Throwable $exception) {
+                $this->report($exception);
+                $clean = false;
 
-            if (ob_get_level() < $outputBufferLevel) {
-                throw new RuntimeException('A request closed a persistent worker output buffer.');
+                // A throwing handler can still remove its buffer. Continue
+                // cleaning lower request buffers as long as the level falls.
+                if (ob_get_level() >= $level) {
+                    break;
+                }
             }
-        } catch (Throwable $exception) {
-            $this->report($exception);
+        }
+
+        if (ob_get_level() < $outputBufferLevel) {
+            $this->report(new RuntimeException('A request closed a persistent worker output buffer.'));
             $clean = false;
         }
 
