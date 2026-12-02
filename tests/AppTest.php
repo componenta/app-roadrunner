@@ -182,3 +182,31 @@ it('closes output buffers opened by a request', function (): void {
         }
     }
 });
+
+it('discards remaining request buffers after a removable output handler throws', function (): void {
+    $baseline = ob_get_level();
+    $worker = new FakePsr7Worker([new ServerRequest('GET', '/'), new ServerRequest('GET', '/next')]);
+    $resetter = new CountingResetter();
+    $app = makeRoadRunnerApp(
+        $worker,
+        new FakePipelineFactory(static function (): Response {
+            ob_start();
+            echo 'outer request output';
+            ob_start(static fn (): never => throw new RuntimeException('buffer handler failed'));
+
+            return new Response();
+        }),
+        $resetter,
+    );
+
+    try {
+        expect($app->run())->toBe(1)
+            ->and(ob_get_level())->toBe($baseline)
+            ->and($resetter->resetCalls)->toBe(1)
+            ->and($worker->responses)->toHaveCount(1);
+    } finally {
+        while (ob_get_level() > $baseline) {
+            ob_end_clean();
+        }
+    }
+});
