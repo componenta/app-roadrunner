@@ -12,17 +12,32 @@ jobs:
   verify:
     if: startsWith(github.event.head_commit.message, 'Release v')
     runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4', '8.5']
+        include:
+          - php: '8.5.13'
+            image: php:8.5.13-cli-bookworm@sha256:7594f2ba7a3bfef73dbf26d92b26d7247165a46040dc1950f015a9beb1242ccf
+          - php: '8.5'
+            image: php:8.5-cli-bookworm
     steps:
+      - name: Install Composer and sockets extension
+        shell: bash
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git unzip
+          if ! php -r 'exit(extension_loaded("sockets") ? 0 : 1);'; then
+            docker-php-ext-install -j"$(nproc)" sockets
+          fi
+          curl --fail --silent --show-error --location --output /usr/local/bin/composer https://getcomposer.org/download/2.11.3/composer.phar
+          printf '%s  %s\n' '04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec' /usr/local/bin/composer | sha256sum --check
+          chmod +x /usr/local/bin/composer
+      - name: Verify minimum PHP version
+        if: matrix.php == '8.5.13'
+        run: |
+          php -r 'exit(PHP_VERSION === "8.5.13" ? 0 : 1);'
       - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          coverage: none
-          tools: composer:v2
       - run: composer validate --strict
       - run: composer install --no-interaction --prefer-dist
       - run: composer check
