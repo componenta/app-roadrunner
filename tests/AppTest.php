@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Componenta\App\Exception\MiddlewarePipeException;
 use Componenta\App\RoadRunner\App;
 use Componenta\App\RoadRunner\Http\ResponsePreparer;
 use Componenta\App\RoadRunner\Tests\Fixture\CallableMiddleware;
@@ -10,6 +11,7 @@ use Componenta\App\RoadRunner\Tests\Fixture\FakePipelineFactory;
 use Componenta\App\RoadRunner\Tests\Fixture\FakePsr7Worker;
 use Componenta\App\RoadRunner\Tests\Fixture\PassthroughMiddlewareResolver;
 use Componenta\App\RoadRunner\Tests\Fixture\ThrowingSizeStream;
+use Componenta\Http\Middleware\Exception\MiddlewareResolutionExceptionInterface;
 use Componenta\Http\Middleware\MiddlewareFactory;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
@@ -67,6 +69,19 @@ it('sorts middleware by priority while preserving insertion order', function ():
     $app->run();
 
     expect($pipelineFactory->middlewares)->toBe([$highFirst, $highSecond, $low]);
+});
+
+it('reports the declared middleware type when a pipe definition cannot be resolved', function (): void {
+    $app = makeRoadRunnerApp(
+        new FakePsr7Worker([null]),
+        new FakePipelineFactory(static fn (): Response => new Response()),
+        new CountingResetter(),
+    );
+
+    expect(fn () => $app->pipe(42))->toThrow(function (MiddlewarePipeException $exception): void {
+        expect($exception->definitionType)->toBe('int')
+            ->and($exception->getPrevious())->toBeInstanceOf(MiddlewareResolutionExceptionInterface::class);
+    });
 });
 
 it('returns a generic 500 and still resets request state', function (): void {
