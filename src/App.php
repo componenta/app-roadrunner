@@ -9,6 +9,7 @@ use Componenta\App\Boot\Target\HttpBootTargetInterface;
 use Componenta\App\Exception\MiddlewarePipeException;
 use Componenta\App\RoadRunner\Http\ResponsePreparer;
 use Componenta\App\RoadRunner\Reset\RequestResetterInterface;
+use Componenta\App\Server\MiddlewareOrder;
 use Componenta\Config\ContainerValue;
 use Componenta\Http\Middleware\Exception\MiddlewareResolutionExceptionInterface;
 use Componenta\Http\Middleware\MiddlewareFactory;
@@ -42,7 +43,9 @@ final class App implements AppInterface, HttpBootTargetInterface
 
     public function run(): ?int
     {
-        $pipeline = $this->pipelineFactory->createMiddlewarePipeline($this->sortedMiddlewares());
+        $pipeline = $this->pipelineFactory->createMiddlewarePipeline(
+            MiddlewareOrder::sort($this->middlewares),
+        );
 
         $outputBufferLevel = ob_get_level();
 
@@ -222,22 +225,5 @@ final class App implements AppInterface, HttpBootTargetInterface
         } catch (Throwable) {
             // Reporting must not replace the original failure or skip cleanup.
         }
-    }
-
-    /** @return list<MiddlewareInterface> */
-    private function sortedMiddlewares(): array
-    {
-        $entries = $this->middlewares;
-
-        usort(
-            $entries,
-            static fn (array $left, array $right): int => $right['priority'] <=> $left['priority']
-                ?: $left['order'] <=> $right['order'],
-        );
-
-        /** @var list<MiddlewareInterface> $middlewares */
-        $middlewares = array_column($entries, 'middleware');
-
-        return $middlewares;
     }
 }
