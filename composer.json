@@ -22,7 +22,7 @@
         "componenta/scope": "^1.0",
         "php": "^8.5.13",
         "psr/container": "^2.0",
-        "psr/http-factory": "^1.0.1",
+        "psr/http-factory": "^1.1",
         "psr/http-message": "^2.0",
         "psr/http-server-middleware": "^1.0",
         "spiral/roadrunner-http": "^4.1",
