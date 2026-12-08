@@ -2,10 +2,9 @@
 
 The package targets:
 
-- PHP `^8.4`;
-- Componenta `app` and `app-http` development branches;
-- Componenta `config`, `di`, `middleware-factory`, `path-resolver`, `pipeline`,
-  and `scope` `^1.0`;
+- PHP `^8.5.13`
+- Componenta App 6, App HTTP 4, Config 4, DI 6, and Middleware Factory 3
+- Componenta Pipeline `^1.1.1`, Path Resolver `^1.0`, and Scope `^1.0`
 - PSR-7 v2, PSR-17 v1, and PSR-15 v1;
 - `spiral/roadrunner-http` `^4.1`;
 - `spiral/roadrunner-worker` `^3.5`.

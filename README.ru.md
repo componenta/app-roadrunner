@@ -15,8 +15,7 @@ English documentation: [README.md](README.md).
 ## Установка
 
 ```bash
-composer config repositories.componenta-app-roadrunner vcs https://github.com/componenta/app-roadrunner.git
-composer require componenta/app-roadrunner:dev-dev
+composer require componenta/app-roadrunner:^4.0
 composer require --dev spiral/roadrunner-cli:^2.7
 vendor/bin/rr get-binary
 ```
