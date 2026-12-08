@@ -84,6 +84,26 @@ it('reports the declared middleware type when a pipe definition cannot be resolv
     });
 });
 
+it('keeps a later registration behind earlier middleware at the same priority on the next worker run', function (): void {
+    $worker = new FakePsr7Worker([null, null]);
+    $pipelineFactory = new FakePipelineFactory(static fn (): Response => new Response());
+    $app = makeRoadRunnerApp($worker, $pipelineFactory, new CountingResetter());
+
+    $lower = new CallableMiddleware(static fn ($request, $handler) => $handler->handle($request));
+    $first = new CallableMiddleware(static fn ($request, $handler) => $handler->handle($request));
+    $second = new CallableMiddleware(static fn ($request, $handler) => $handler->handle($request));
+
+    $app->pipe($lower, PHP_INT_MAX - 1);
+    $app->pipe($first, PHP_INT_MAX);
+    $app->run();
+    expect($pipelineFactory->middlewares)->toBe([$first, $lower]);
+
+    $app->pipe($second, PHP_INT_MAX);
+    $app->run();
+
+    expect($pipelineFactory->middlewares)->toBe([$first, $second, $lower]);
+});
+
 it('returns a generic 500 and still resets request state', function (): void {
     $worker = new FakePsr7Worker([new ServerRequest('GET', '/broken'), null]);
     $resetter = new CountingResetter();
