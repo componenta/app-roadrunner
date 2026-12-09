@@ -201,6 +201,11 @@ final class App implements HttpApplicationInterface
         ResponseInterface $response,
     ): bool {
         try {
+            if ($response->getStatusCode() < 200) {
+                // The worker sends a single final response for each request.
+                throw new InvalidArgumentException('The HTTP application must return a final response.');
+            }
+
             $response = $this->responsePreparer->prepare($request, $response);
         } catch (Throwable $exception) {
             $this->report($exception);
