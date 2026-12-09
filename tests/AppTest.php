@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Componenta\App\Exception\MiddlewarePipeException;
 use Componenta\App\RoadRunner\App;
 use Componenta\App\RoadRunner\Http\ResponsePreparer;
+use Componenta\App\RoadRunner\Reset\RequestResetterInterface;
 use Componenta\App\RoadRunner\Tests\Fixture\CallableMiddleware;
 use Componenta\App\RoadRunner\Tests\Fixture\CountingResetter;
 use Componenta\App\RoadRunner\Tests\Fixture\FakePipelineFactory;
@@ -20,7 +21,7 @@ use Nyholm\Psr7\ServerRequest;
 function makeRoadRunnerApp(
     FakePsr7Worker $worker,
     FakePipelineFactory $pipelineFactory,
-    CountingResetter $resetter,
+    RequestResetterInterface $resetter,
 ): App {
     $psr17 = new Psr17Factory();
 
@@ -121,7 +122,7 @@ it('returns a generic 500 and still resets request state', function (): void {
 });
 
 it('returns 400 after malformed input and resets state', function (): void {
-    $worker = new FakePsr7Worker([new RuntimeException('bad payload'), null]);
+    $worker = new FakePsr7Worker([new JsonException('bad payload'), null]);
     $resetter = new CountingResetter();
     $app = makeRoadRunnerApp(
         $worker,
@@ -244,4 +245,149 @@ it('discards remaining request buffers after a removable output handler throws',
             ob_end_clean();
         }
     }
+});
+
+it('does not respond or reuse the worker after an unexpected receive failure', function (): void {
+    $worker = new FakePsr7Worker([
+        new RuntimeException('relay read failed'),
+        new ServerRequest('GET', '/must-not-run'),
+        null,
+    ]);
+    $resetter = new CountingResetter();
+    $app = makeRoadRunnerApp(
+        $worker,
+        new FakePipelineFactory(static fn (): never => throw new LogicException('unexpected request')),
+        $resetter,
+    );
+
+    expect($app->run())->toBe(1)
+        ->and($worker->responses)->toBe([])
+        ->and($resetter->resetCalls)->toBe(1);
+});
+
+it('continues after invalid request data when the response and cleanup succeed', function (): void {
+    $worker = new FakePsr7Worker([
+        new InvalidArgumentException('invalid request'),
+        new ServerRequest('GET', '/next'),
+        null,
+    ]);
+    $resetter = new CountingResetter();
+    $app = makeRoadRunnerApp(
+        $worker,
+        new FakePipelineFactory(static fn (): Response => new Response(200, [], 'ok')),
+        $resetter,
+    );
+
+    expect($app->run())->toBeNull()
+        ->and(array_map(static fn ($response): int => $response->getStatusCode(), $worker->responses))
+        ->toBe([400, 200])
+        ->and($resetter->resetCalls)->toBe(2);
+});
+
+it('discards a worker whose persistent output buffer has been replaced', function (): void {
+    $baseline = ob_get_level();
+    ob_start();
+    $worker = new FakePsr7Worker([new ServerRequest('GET', '/'), null]);
+    $app = makeRoadRunnerApp(
+        $worker,
+        new FakePipelineFactory(static function (): Response {
+            ob_end_clean();
+            ob_start(static fn (string $chunk): string => $chunk);
+
+            return new Response();
+        }),
+        new CountingResetter(),
+    );
+
+    try {
+        expect($app->run())->toBe(1);
+    } finally {
+        while (ob_get_level() > $baseline) {
+            ob_end_clean();
+        }
+    }
+});
+
+it('reports each cleanup failure before discarding the worker', function (): void {
+    $path = tempnam(sys_get_temp_dir(), 'rr-log-');
+    $previous = ini_get('error_log');
+    ini_set('error_log', $path);
+
+    try {
+        $resetter = new \Componenta\App\RoadRunner\Reset\CompositeRequestResetter([
+            new class implements \Componenta\App\RoadRunner\Reset\RequestResetterInterface {
+                public function reset(): void { throw new RuntimeException('first-cleanup-failure'); }
+            },
+            new class implements \Componenta\App\RoadRunner\Reset\RequestResetterInterface {
+                public function reset(): void { throw new RuntimeException('second-cleanup-failure'); }
+            },
+        ]);
+        $app = makeRoadRunnerApp(
+            new FakePsr7Worker([new ServerRequest('GET', '/'), null]),
+            new FakePipelineFactory(static fn (): Response => new Response()),
+            $resetter,
+        );
+
+        expect($app->run())->toBe(1)
+            ->and(file_get_contents($path))->toContain('first-cleanup-failure', 'second-cleanup-failure');
+    } finally {
+        ini_set('error_log', (string) $previous);
+        unlink($path);
+    }
+});
+
+it('restores the boot-time server state between requests and on worker exit', function (): void {
+    $previous = $_SERVER;
+    $_SERVER['RR_TEST_BASELINE'] = 'boot';
+    unset($_SERVER['RR_TEST_REQUEST']);
+    $seen = [];
+    $app = makeRoadRunnerApp(
+        new FakePsr7Worker([
+            new ServerRequest('GET', '/first'),
+            new ServerRequest('GET', '/second'),
+            null,
+        ]),
+        new FakePipelineFactory(static function () use (&$seen): Response {
+            $seen[] = [$_SERVER['RR_TEST_BASELINE'], $_SERVER['RR_TEST_REQUEST'] ?? null];
+            $_SERVER['RR_TEST_BASELINE'] = 'changed';
+            $_SERVER['RR_TEST_REQUEST'] = 'request-secret';
+
+            return new Response();
+        }),
+        new CountingResetter(),
+    );
+
+    try {
+        expect($app->run())->toBeNull()
+            ->and($seen)->toBe([['boot', null], ['boot', null]])
+            ->and($_SERVER['RR_TEST_BASELINE'])->toBe('boot')
+            ->and($_SERVER)->not->toHaveKey('RR_TEST_REQUEST');
+    } finally {
+        $_SERVER = $previous;
+        \Spiral\RoadRunner\Http\GlobalState::cacheServerVars();
+    }
+});
+
+it('cleans up and discards the worker when releasing a request throws', function (): void {
+    $worker = new FakePsr7Worker([
+        (new ServerRequest('GET', '/first'))->withAttribute('destructor', new class {
+            public function __destruct()
+            {
+                throw new RuntimeException('request destructor failed');
+            }
+        }),
+        new ServerRequest('GET', '/must-not-run'),
+        null,
+    ]);
+    $resetter = new CountingResetter();
+    $app = makeRoadRunnerApp(
+        $worker,
+        new FakePipelineFactory(static fn (): Response => new Response(200, [], 'ok')),
+        $resetter,
+    );
+
+    expect($app->run())->toBe(1)
+        ->and($worker->responses)->toHaveCount(1)
+        ->and((string) $worker->responses[0]->getBody())->toBe('ok')
+        ->and($resetter->resetCalls)->toBe(1);
 });

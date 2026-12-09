@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends git unzip
+          apt-get install -y --no-install-recommends git python3 unzip
           if ! php -r 'exit(extension_loaded("sockets") ? 0 : 1);'; then
             docker-php-ext-install -j"$(nproc)" sockets
           fi
@@ -44,3 +44,6 @@ jobs:
       - run: composer update --no-interaction --prefer-dist
       - run: composer test
       - run: composer analyse
+      - name: Test the real RoadRunner worker
+        if: matrix.php == '8.5.13'
+        run: bash tests/Integration/run.sh
