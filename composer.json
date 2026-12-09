@@ -67,8 +67,7 @@
             ]
         },
         "branch-alias": {
-            "dev-main": "4.0.x-dev",
-            "dev-refactor/app-runtime-contracts": "4.0.x-dev"
+            "dev-main": "4.0.x-dev"
         }
     },
     "suggest": {
