@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Componenta\App\RoadRunner\Http;
 
 use InvalidArgumentException;
+use Componenta\Stdlib\Exception\StreamWriteException;
+use Componenta\Stdlib\StreamWriter;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamFactoryInterface;
@@ -193,7 +195,11 @@ final readonly class ResponsePreparer
                 break;
             }
 
-            $this->writeAll($target, $chunk);
+            try {
+                StreamWriter::write($target, $chunk);
+            } catch (StreamWriteException $failure) {
+                throw $failure->getPrevious() ?? new RuntimeException('Unable to buffer a RoadRunner response body.');
+            }
             $size += strlen($chunk);
         }
 
@@ -209,21 +215,5 @@ final readonly class ResponsePreparer
     private function isAtEnd(StreamInterface $source): bool
     {
         return $source->eof();
-    }
-
-    private function writeAll(StreamInterface $target, string $contents): void
-    {
-        $offset = 0;
-        $length = strlen($contents);
-
-        while ($offset < $length) {
-            $written = $target->write(substr($contents, $offset));
-
-            if ($written <= 0) {
-                throw new RuntimeException('Unable to buffer a RoadRunner response body.');
-            }
-
-            $offset += $written;
-        }
     }
 }

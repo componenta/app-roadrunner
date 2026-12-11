@@ -10,6 +10,8 @@ use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
 use Nyholm\Psr7\Stream;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\StreamInterface;
 use Spiral\RoadRunner\Http\PSR7Worker;
 
 it('preserves SAPI semantics for full, HEAD and bodyless responses', function (): void {
@@ -454,4 +456,45 @@ it('suppresses content only for the case-sensitive HEAD method', function (strin
     'standard HEAD' => ['HEAD', ''],
     'lowercase extension method' => ['head', 'abcdef'],
     'mixed-case extension method' => ['Head', 'abcdef'],
+]);
+
+it('buffers every byte when the response destination accepts short writes', function (): void {
+    $backing = Stream::create('');
+    $target = $this->createStub(StreamInterface::class);
+    $target->method('isWritable')->willReturn(true);
+    $target->method('write')->willReturnCallback(
+        static fn (string $bytes): int => $backing->write(substr($bytes, 0, 2)),
+    );
+    $target->method('rewind')->willReturnCallback($backing->rewind(...));
+    $target->method('getContents')->willReturnCallback($backing->getContents(...));
+    $factory = $this->createStub(StreamFactoryInterface::class);
+    $factory->method('createStream')->willReturn($target);
+    $payload = "abc\x00def";
+
+    $prepared = (new ResponsePreparer($factory))->prepare(
+        new ServerRequest('GET', '/'),
+        new Response(200, [], new NonSeekableStream(Stream::create($payload))),
+    );
+
+    expect($prepared->getBody())->toBe($target)
+        ->and($prepared->getBody()->getContents())->toBe($payload)
+        ->and($prepared->getHeaderLine('Content-Length'))->toBe((string) strlen($payload));
+});
+
+it('fails buffering if the destination returns an invalid written byte count', function (bool $overreports): void {
+    $target = $this->createStub(StreamInterface::class);
+    $target->method('isWritable')->willReturn(true);
+    $target->method('write')->willReturnCallback(
+        static fn (string $bytes): int => $overreports ? strlen($bytes) + 1 : 0,
+    );
+    $factory = $this->createStub(StreamFactoryInterface::class);
+    $factory->method('createStream')->willReturn($target);
+
+    expect(fn () => (new ResponsePreparer($factory))->prepare(
+        new ServerRequest('GET', '/'),
+        new Response(200, [], new NonSeekableStream(Stream::create('abcdef'))),
+    ))->toThrow(RuntimeException::class, 'Unable to buffer a RoadRunner response body.');
+})->with([
+    'no progress' => false,
+    'overreported progress' => true,
 ]);
