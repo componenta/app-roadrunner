@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     env:
-      USE_APP_HTTP_CANDIDATE: ${{ github.ref_name == 'refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212' }}
+      USE_SOURCE_CANDIDATES: ${{ github.ref_name == 'refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212' }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,24 +43,44 @@ jobs:
           php -r 'exit(PHP_VERSION === "8.5.13" ? 0 : 1);'
       - uses: actions/checkout@v7
       - run: composer validate --strict
-      - name: Check out the shared middleware registration
-        if: env.USE_APP_HTTP_CANDIDATE == 'true'
+      - name: Check out Config with automatic service type checks
+        if: env.USE_SOURCE_CANDIDATES == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: componenta/config
+          ref: 766796d36b058c28ed31b02f22569cbaa102ea2d
+          path: .ci/config
+          persist-credentials: false
+      - name: Check out DI with ContainerValue factories
+        if: env.USE_SOURCE_CANDIDATES == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: componenta/di
+          ref: 87db81fa00c80fb84310814b8e6cb2683b9a7038
+          path: .ci/di
+          persist-credentials: false
+      - name: Check out the shared HTTP runtime
+        if: env.USE_SOURCE_CANDIDATES == 'true'
         uses: actions/checkout@v7
         with:
           repository: componenta/app-http
-          ref: 41824bc97eac5b3bff8cd4801cf000aa443a214d
+          ref: 5bf05eeb0b526e631685d3a3fdaf68f0400f0e3f
           path: .ci/app-http
           persist-credentials: false
-      - name: Configure the App HTTP candidate as 4.1.0
-        if: env.USE_APP_HTTP_CANDIDATE == 'true'
+      - name: Configure the local source packages
+        if: env.USE_SOURCE_CANDIDATES == 'true'
         run: |
+          composer config --json repositories.config-source '{"type":"path","url":".ci/config","options":{"symlink":true,"versions":{"componenta/config":"4.1.0"}}}'
+          composer config --json repositories.di-source '{"type":"path","url":".ci/di","options":{"symlink":true,"versions":{"componenta/di":"6.1.0"}}}'
           composer config --json repositories.app-http-source '{"type":"path","url":".ci/app-http","options":{"symlink":true,"versions":{"componenta/app-http":"4.1.0"}}}'
       - run: composer update --no-interaction --prefer-dist
-      - name: Verify the installed App HTTP source
-        if: env.USE_APP_HTTP_CANDIDATE == 'true'
+      - name: Verify the installed source packages
+        if: env.USE_SOURCE_CANDIDATES == 'true'
         run: |
-          test -d vendor/componenta/app-http
-          test "$(realpath vendor/componenta/app-http)" = "$(realpath .ci/app-http)"
+          for name in config di app-http; do
+            test -d "vendor/componenta/$name"
+            test "$(realpath "vendor/componenta/$name")" = "$(realpath ".ci/$name")"
+          done
       - run: composer test
       - run: composer analyse
       - name: Test the real RoadRunner worker

@@ -109,11 +109,9 @@ it('keeps SAPI and RoadRunner registrations separate when both share the same fa
     $services = roadRunnerAppFactoryServices();
     $services[PipelineFactoryInterface::class] = new PipelineFactory();
     $services[PSR7WorkerInterface::class] = new FakePsr7Worker([new ServerRequest('GET', '/'), null]);
-    $container = new ServiceContainer($services);
+    $container = new ContainerValue(new ServiceContainer($services), new Config([], new \Componenta\Config\Environment([])));
     $sapi = SapiApp::createFromContainer($container);
-    $worker = RoadRunnerApp::createFromContainer(
-        new ContainerValue($container, new Config([], new \Componenta\Config\Environment([]))),
-    );
+    $worker = RoadRunnerApp::createFromContainer($container);
 
     $handled = [];
     foreach (['sapi' => $sapi, 'worker' => $worker] as $name => $app) {

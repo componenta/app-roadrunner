@@ -23,7 +23,7 @@ final class ConfigProvider extends BaseConfigProvider
             PSR7WorkerInterface::class => Psr7WorkerFactory::class,
             RequestResetterInterface::class => RequestResetterFactory::class,
             ResponsePreparer::class => static fn (ContainerValue $container): ResponsePreparer => new ResponsePreparer(
-                $container->get(StreamFactoryInterface::class, StreamFactoryInterface::class),
+                $container->get(StreamFactoryInterface::class),
             ),
         ];
     }

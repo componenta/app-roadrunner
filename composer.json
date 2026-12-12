@@ -14,7 +14,7 @@
     "require": {
         "componenta/app": "^6.0.0",
         "componenta/app-http": "^4.1.0",
-        "componenta/config": "^4.0.0",
+        "componenta/config": "^4.1",
         "componenta/di": "^6.0.0",
         "componenta/middleware-factory": "^3.0.0",
         "componenta/path-resolver": "^1.0",

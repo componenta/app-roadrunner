@@ -38,9 +38,9 @@ final readonly class Psr7WorkerFactory
 
         $http = new PSR7Worker(
             $worker,
-            $container->get(ServerRequestFactoryInterface::class, ServerRequestFactoryInterface::class),
-            $container->get(StreamFactoryInterface::class, StreamFactoryInterface::class),
-            $container->get(UploadedFileFactoryInterface::class, UploadedFileFactoryInterface::class),
+            $container->get(ServerRequestFactoryInterface::class),
+            $container->get(StreamFactoryInterface::class),
+            $container->get(UploadedFileFactoryInterface::class),
         );
         return new Psr7WorkerAdapter($http, $chunkSize);
     }
