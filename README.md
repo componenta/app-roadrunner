@@ -53,7 +53,7 @@ Start the server:
 
 ## Runtime selection
 
-The worker factories use `Componenta\Config\ContainerValue` from `componenta/config ^4.1`. Class and interface IDs enforce the requested service type. Custom resetter IDs are checked against `RequestResetterInterface`.
+The worker factories use `Componenta\Config\ContainerValue` from `componenta/config ^4.1`. `service()` checks the requested class or interface. Custom resetter IDs are checked against `RequestResetterInterface`.
 
 The provider configures the HTTP runtime service. The shared application factory
 resolves the service registered for the HTTP scope. It creates the RoadRunner

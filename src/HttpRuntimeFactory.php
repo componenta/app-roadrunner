@@ -18,6 +18,6 @@ final readonly class HttpRuntimeFactory
             return App::createFromContainer($container);
         }
 
-        return $container->get(SapiApp::class, HttpApplicationInterface::class);
+        return $container->service(SapiApp::class, HttpApplicationInterface::class);
     }
 }

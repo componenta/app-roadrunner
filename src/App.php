@@ -129,12 +129,12 @@ final class App implements HttpApplicationInterface
     public static function createFromContainer(ContainerValue $container): self
     {
         return new self(
-            $container->get(PSR7WorkerInterface::class),
-            $container->get(ResponseFactoryInterface::class),
-            $container->get(PipelineFactoryInterface::class),
-            $container->get(MiddlewareFactory::class),
-            $container->get(ResponsePreparer::class),
-            $container->get(RequestResetterInterface::class),
+            $container->service(PSR7WorkerInterface::class),
+            $container->service(ResponseFactoryInterface::class),
+            $container->service(PipelineFactoryInterface::class),
+            $container->service(MiddlewareFactory::class),
+            $container->service(ResponsePreparer::class),
+            $container->service(RequestResetterInterface::class),
         );
     }
 

@@ -8,7 +8,7 @@ use Nyholm\Psr7\Response;
 use Nyholm\Psr7\Stream;
 use Psr\Http\Message\ServerRequestInterface;
 
-$state = $context->container->get(SmokeRequestState::class, SmokeRequestState::class);
+$state = $context->container->service(SmokeRequestState::class);
 $app->pipe(new CallableMiddleware(static function (ServerRequestInterface $request) use ($state): Response {
     $headers = ['X-Worker-Pid' => (string) getmypid()];
     $path = $request->getUri()->getPath();

@@ -37,7 +37,7 @@ final readonly class RequestResetterFactory
                 continue;
             }
 
-            $resetters[] = $container->get($serviceId, RequestResetterInterface::class);
+            $resetters[] = $container->service($serviceId, RequestResetterInterface::class);
             $resolvedIds[$serviceId] = true;
         }
 
