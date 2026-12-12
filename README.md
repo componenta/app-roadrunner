@@ -77,8 +77,9 @@ The RoadRunner app:
 7. clears output buffers opened by the request;
 8. accepts the next request.
 
-Middleware priority and equal-priority registration order match
-`componenta/app-http`.
+The worker shares middleware registration with `componenta/app-http ^4.1`.
+Each application keeps its own list. Equal priorities preserve registration
+order across runs, and resolution errors identify the caller of `App::pipe()`.
 
 An unhandled pipeline exception becomes an empty generic `500` response. Invalid
 RoadRunner request data becomes an empty generic `400`. A transport or cleanup

@@ -13,7 +13,7 @@
     ],
     "require": {
         "componenta/app": "^6.0.0",
-        "componenta/app-http": "^4.0.0",
+        "componenta/app-http": "^4.1.0",
         "componenta/config": "^4.0.0",
         "componenta/di": "^6.0.0",
         "componenta/middleware-factory": "^3.0.0",

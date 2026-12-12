@@ -72,17 +72,24 @@ it('sorts middleware by priority while preserving insertion order', function ():
     expect($pipelineFactory->middlewares)->toBe([$highFirst, $highSecond, $low]);
 });
 
-it('reports the declared middleware type when a pipe definition cannot be resolved', function (): void {
+it('reports the declared middleware type and original pipe call site on resolution failure', function (): void {
     $app = makeRoadRunnerApp(
         new FakePsr7Worker([null]),
         new FakePipelineFactory(static fn (): Response => new Response()),
         new CountingResetter(),
     );
 
-    expect(fn () => $app->pipe(42))->toThrow(function (MiddlewarePipeException $exception): void {
+    try {
+        $line = __LINE__ + 1;
+        $app->pipe(middleware: 42, priority: PHP_INT_MAX);
+        $this->fail('The invalid middleware definition should fail.');
+    } catch (MiddlewarePipeException $exception) {
         expect($exception->definitionType)->toBe('int')
-            ->and($exception->getPrevious())->toBeInstanceOf(MiddlewareResolutionExceptionInterface::class);
-    });
+            ->and($exception->getPrevious())->toBeInstanceOf(MiddlewareResolutionExceptionInterface::class)
+            ->and($exception->getFile())->toBe(__FILE__)
+            ->and($exception->getLine())->toBe($line)
+            ->and($exception->getMessage())->toContain('int', __FILE__, "line $line");
+    }
 });
 
 it('keeps a later registration behind earlier middleware at the same priority on the next worker run', function (): void {

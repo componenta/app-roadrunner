@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Componenta\App\RoadRunner;
 
-use Componenta\App\Server\HttpApplicationInterface;
-use Componenta\App\Exception\MiddlewarePipeException;
 use Componenta\App\RoadRunner\Http\ResponsePreparer;
 use Componenta\App\RoadRunner\Reset\RequestResetterInterface;
 use Componenta\App\RoadRunner\Reset\ResetFailedException;
-use Componenta\App\Server\MiddlewareOrder;
+use Componenta\App\Server\HttpApplicationInterface;
+use Componenta\App\Server\RegistersMiddleware;
 use Componenta\Config\ContainerValue;
-use Componenta\Http\Middleware\Exception\MiddlewareResolutionExceptionInterface;
 use Componenta\Http\Middleware\MiddlewareFactory;
 use Componenta\Http\Middleware\PipelineFactoryInterface;
 use Psr\Container\ContainerExceptionInterface;
@@ -19,7 +17,6 @@ use Psr\Container\NotFoundExceptionInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use Psr\Http\Server\MiddlewareInterface;
 use Spiral\RoadRunner\Http\GlobalState;
 use Spiral\RoadRunner\Http\PSR7WorkerInterface;
 use InvalidArgumentException;
@@ -29,10 +26,7 @@ use Throwable;
 
 final class App implements HttpApplicationInterface
 {
-    /** @var list<array{middleware: MiddlewareInterface, priority: int, order: int}> */
-    private array $middlewares = [];
-
-    private int $middlewareOrder = 0;
+    use RegistersMiddleware;
 
     public function __construct(
         private readonly PSR7WorkerInterface $worker,
@@ -45,9 +39,7 @@ final class App implements HttpApplicationInterface
 
     public function run(): ?int
     {
-        $pipeline = $this->pipelineFactory->createMiddlewarePipeline(
-            MiddlewareOrder::sort($this->middlewares),
-        );
+        $pipeline = $this->pipelineFactory->createMiddlewarePipeline($this->orderedMiddleware());
 
         $outputBuffers = $this->outputBufferSignature();
 
@@ -127,27 +119,6 @@ final class App implements HttpApplicationInterface
                 // whose transport or request state can no longer be trusted.
                 return 1;
             }
-        }
-    }
-
-    /** @throws MiddlewareResolutionExceptionInterface */
-    public function pipe(mixed $middleware, int $priority = 0): void
-    {
-        try {
-            $this->middlewares[] = [
-                'middleware' => $this->middlewareFactory->createMiddleware($middleware),
-                'priority' => $priority,
-                'order' => $this->middlewareOrder++,
-            ];
-        } catch (MiddlewareResolutionExceptionInterface $exception) {
-            $caller = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 1)[0];
-
-            throw new MiddlewarePipeException(
-                $exception->definitionType,
-                $caller['file'] ?? 'unknown',
-                $caller['line'] ?? 0,
-                $exception,
-            );
         }
     }
 

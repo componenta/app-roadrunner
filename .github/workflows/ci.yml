@@ -15,6 +15,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
+    env:
+      USE_APP_HTTP_CANDIDATE: ${{ github.ref_name == 'refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212' }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +43,24 @@ jobs:
           php -r 'exit(PHP_VERSION === "8.5.13" ? 0 : 1);'
       - uses: actions/checkout@v7
       - run: composer validate --strict
+      - name: Check out the shared middleware registration
+        if: env.USE_APP_HTTP_CANDIDATE == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: componenta/app-http
+          ref: 41824bc97eac5b3bff8cd4801cf000aa443a214d
+          path: .ci/app-http
+          persist-credentials: false
+      - name: Configure the App HTTP candidate as 4.1.0
+        if: env.USE_APP_HTTP_CANDIDATE == 'true'
+        run: |
+          composer config --json repositories.app-http-source '{"type":"path","url":".ci/app-http","options":{"symlink":true,"versions":{"componenta/app-http":"4.1.0"}}}'
       - run: composer update --no-interaction --prefer-dist
+      - name: Verify the installed App HTTP source
+        if: env.USE_APP_HTTP_CANDIDATE == 'true'
+        run: |
+          test -d vendor/componenta/app-http
+          test "$(realpath vendor/componenta/app-http)" = "$(realpath .ci/app-http)"
       - run: composer test
       - run: composer analyse
       - name: Test the real RoadRunner worker

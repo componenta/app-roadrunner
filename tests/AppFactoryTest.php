@@ -16,6 +16,7 @@ use Componenta\App\RoadRunner\ConfigProvider;
 use Componenta\App\RoadRunner\Http\ResponsePreparer;
 use Componenta\App\RoadRunner\Reset\RequestResetterFactory;
 use Componenta\App\RoadRunner\Reset\RequestResetterInterface;
+use Componenta\App\RoadRunner\Tests\Fixture\CallableMiddleware;
 use Componenta\App\RoadRunner\Tests\Fixture\CountingResetter;
 use Componenta\App\RoadRunner\Tests\Fixture\FakePipelineFactory;
 use Componenta\App\RoadRunner\Tests\Fixture\FakePsr7Worker;
@@ -31,6 +32,7 @@ use Componenta\Config\Config;
 use Componenta\Config\ContainerValue;
 use Componenta\Http\EmitterInterface;
 use Componenta\Http\Middleware\MiddlewareFactory;
+use Componenta\Http\Middleware\PipelineFactory;
 use Componenta\Http\Middleware\PipelineFactoryInterface;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
@@ -102,6 +104,30 @@ function roadRunnerAppFactoryContainer(): ContainerValue
         new Config($config, new \Componenta\Config\Environment([])),
     );
 }
+
+it('keeps SAPI and RoadRunner registrations separate when both share the same factories', function (): void {
+    $services = roadRunnerAppFactoryServices();
+    $services[PipelineFactoryInterface::class] = new PipelineFactory();
+    $services[PSR7WorkerInterface::class] = new FakePsr7Worker([new ServerRequest('GET', '/'), null]);
+    $container = new ServiceContainer($services);
+    $sapi = SapiApp::createFromContainer($container);
+    $worker = RoadRunnerApp::createFromContainer(
+        new ContainerValue($container, new Config([], new \Componenta\Config\Environment([]))),
+    );
+
+    $handled = [];
+    foreach (['sapi' => $sapi, 'worker' => $worker] as $name => $app) {
+        $app->pipe(new CallableMiddleware(static function () use (&$handled, $name): Response {
+            $handled[] = $name;
+
+            return new Response();
+        }));
+    }
+
+    $sapi->run();
+    $worker->run();
+    expect($handled)->toBe(['sapi', 'worker']);
+});
 
 it('declares each integration service with its actual creation strategy', function (): void {
     $config = (new ConfigProvider())();
