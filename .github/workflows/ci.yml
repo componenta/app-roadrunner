@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     env:
-      USE_SOURCE_CANDIDATES: ${{ github.ref_name == 'refactor/shared-contracts-20261212' || github.head_ref == 'refactor/shared-contracts-20261212' }}
+      USE_SOURCE_CANDIDATES: ${{ github.ref_name == 'dev' || github.head_ref == 'dev' }}
     strategy:
       fail-fast: false
       matrix:
