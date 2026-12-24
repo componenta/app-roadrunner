@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: componenta/app-http
-          ref: 3da1999c3da1344cb7b12ea20514f7716811c3f4
+          ref: cc7b756cf2b6cc12c25cbb8515b82c4f278d0e4b
           path: .ci/app-http
           persist-credentials: false
       - name: Configure the local source packages
