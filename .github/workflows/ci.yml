@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: componenta/di
-          ref: a01d28d27a9392587525c64a3cf4625546dcb629
+          ref: c18ae1dc4800c6a7e151982021aa768682820d7d
           path: .ci/di
           persist-credentials: false
       - name: Check out the shared HTTP runtime
