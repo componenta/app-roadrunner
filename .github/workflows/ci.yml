@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: componenta/config
-          ref: dec6acd617214cdf23e7d06ca4d276aadc8b4ee8
+          ref: 418d258f1038bb929bf3643d8fb2a329ab51c0a3
           path: .ci/config
           persist-credentials: false
       - name: Check out DI with ContainerValue factories
@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: componenta/di
-          ref: cd5ce90245d2a203f580d0e1f1d799101a3c4d00
+          ref: da6af5dd43e4b076eb7174bbd77e238707daf769
           path: .ci/di
           persist-credentials: false
       - name: Check out the shared HTTP runtime
@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: componenta/app-http
-          ref: 5cb885ac887db88f32a53386e61206bd5a6d8ac3
+          ref: d882f990efc8613f12e0b9888e00f528c712759c
           path: .ci/app-http
           persist-credentials: false
       - name: Configure the local source packages
