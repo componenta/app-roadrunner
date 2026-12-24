@@ -5,9 +5,12 @@ declare(strict_types=1);
 return [
     'roadrunner' => [
         'http' => [
-            // Keep buffering enabled by default. RoadRunner's chunked PSR-7
-            // transport requires seekable response streams.
+            // Zero reads the entire source before sending the first frame.
             'chunk_size' => 0,
+            // Enable only for finite streams when chunk_size is positive.
+            'buffer_unknown_size' => false,
+            // Per buffered body. Larger streams can still be sent directly.
+            'max_buffer_bytes' => 67_108_864,
         ],
         'worker' => [
             'intercept_side_effects' => true,

@@ -5,27 +5,27 @@ declare(strict_types=1);
 namespace Componenta\App\RoadRunner\Http;
 
 use InvalidArgumentException;
-use Componenta\Stdlib\Exception\StreamWriteException;
-use Componenta\Stdlib\StreamWriter;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamFactoryInterface;
-use Psr\Http\Message\StreamInterface;
-use RuntimeException;
 
 /**
  * Converts Componenta responses to the shape expected by RoadRunner.
  */
 final readonly class ResponsePreparer
 {
-    private const int COPY_CHUNK_SIZE = 8192;
+    private ResponseBodyBuffer $buffer;
 
     /** @var list<int> */
     private const array BODYLESS_STATUSES = [100, 101, 102, 103, 204, 205, 304];
 
     public function __construct(
         private StreamFactoryInterface $streamFactory,
-    ) {}
+        private bool $bufferUnknownSize = false,
+        int $maxBufferBytes = ResponseBodyBuffer::DEFAULT_MAX_BYTES,
+    ) {
+        $this->buffer = new ResponseBodyBuffer($streamFactory, $maxBufferBytes);
+    }
 
     public function prepare(
         ServerRequestInterface $request,
@@ -129,15 +129,14 @@ final readonly class ResponsePreparer
         $seekable = $body->isSeekable();
         $size = $seekable ? $body->getSize() : null;
 
-        // A declared length must describe the actual transmitted bytes.
-        // Only materialize an unknown-size seekable stream if it declares
-        // a length; otherwise preserve streaming without a known length.
-        if (!$seekable || ($size === null && $hasLength)) {
+        // A declared length must be verifiable. Otherwise only pre-read
+        // unknown-size streams when the application guarantees they are finite.
+        if (!$seekable || ($size === null && ($hasLength || $this->bufferUnknownSize))) {
             if ($seekable) {
                 $body->rewind();
             }
 
-            [$body, $size] = $this->copyToSeekableStream($body);
+            [$body, $size] = $this->buffer->copy($body);
             $response = $response->withBody($body);
         }
 
@@ -176,44 +175,5 @@ final readonly class ResponsePreparer
         }
 
         return $response->withHeader('Content-Length', $length);
-    }
-
-    /** @return array{StreamInterface, int} */
-    private function copyToSeekableStream(StreamInterface $source): array
-    {
-        $target = $this->streamFactory->createStream();
-        $size = 0;
-
-        while (!$source->eof()) {
-            $chunk = $source->read(self::COPY_CHUNK_SIZE);
-
-            if ($chunk === '') {
-                if (!$this->isAtEnd($source)) {
-                    throw new RuntimeException('RoadRunner response stream made no progress before EOF.');
-                }
-
-                break;
-            }
-
-            try {
-                StreamWriter::write($target, $chunk);
-            } catch (StreamWriteException $failure) {
-                throw $failure->getPrevious() ?? new RuntimeException('Unable to buffer a RoadRunner response body.');
-            }
-            $size += strlen($chunk);
-        }
-
-        $target->rewind();
-
-        return [$target, $size];
-    }
-
-    /**
-     * A read can change EOF even if the stream object remains the same.
-     * @phpstan-impure
-     */
-    private function isAtEnd(StreamInterface $source): bool
-    {
-        return $source->eof();
     }
 }

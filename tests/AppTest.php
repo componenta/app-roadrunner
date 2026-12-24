@@ -10,6 +10,7 @@ use Componenta\App\RoadRunner\Tests\Fixture\CallableMiddleware;
 use Componenta\App\RoadRunner\Tests\Fixture\CountingResetter;
 use Componenta\App\RoadRunner\Tests\Fixture\FakePipelineFactory;
 use Componenta\App\RoadRunner\Tests\Fixture\FakePsr7Worker;
+use Componenta\App\RoadRunner\Tests\Fixture\NonSeekableStream;
 use Componenta\App\RoadRunner\Tests\Fixture\PassthroughMiddlewareResolver;
 use Componenta\App\RoadRunner\Tests\Fixture\ThrowingSizeStream;
 use Componenta\Http\Middleware\Exception\MiddlewareResolutionExceptionInterface;
@@ -17,6 +18,10 @@ use Componenta\Http\Middleware\MiddlewareFactory;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Spiral\RoadRunner\Http\PSR7WorkerInterface;
 
 function makeRoadRunnerApp(
     FakePsr7Worker $worker,
@@ -141,6 +146,69 @@ it('returns 400 after malformed input and resets state', function (): void {
         ->and($worker->responses)->toHaveCount(1)
         ->and($worker->responses[0]->getStatusCode())->toBe(400)
         ->and($resetter->resetCalls)->toBe(1);
+});
+
+it('cleans up exactly once if releasing a sent 400 response fails', function (): void {
+    $baseline = ob_get_level();
+    $server = $_SERVER;
+    $resetter = new CountingResetter();
+    $psr17 = new Psr17Factory();
+    // The transport releases the response after writing it. Keep only the status.
+    $worker = new class implements PSR7WorkerInterface {
+        public array $statuses = [];
+
+        public function waitRequest(): ?ServerRequestInterface
+        {
+            if ($this->statuses !== []) {
+                return null;
+            }
+            $_SERVER['RR_BAD_REQUEST'] = 'temporary';
+            ob_start();
+            throw new InvalidArgumentException('bad request');
+        }
+
+        public function respond(ResponseInterface $response): void
+        {
+            $this->statuses[] = $response->getStatusCode();
+        }
+
+        public function getWorker(): \Spiral\RoadRunner\WorkerInterface
+        {
+            throw new LogicException('unexpected transport access');
+        }
+    };
+    $responses = new class implements ResponseFactoryInterface {
+        public function createResponse(int $code = 200, string $reasonPhrase = ''): ResponseInterface
+        {
+            $stream = new NonSeekableStream(
+                (new Psr17Factory())->createStream(),
+                static fn (): never => throw new RuntimeException('release failed'),
+            );
+
+            return new Response($code, [], $stream);
+        }
+    };
+    $app = new App(
+        $worker,
+        $responses,
+        new FakePipelineFactory(static fn (): never => throw new LogicException('unexpected request')),
+        new MiddlewareFactory(new PassthroughMiddlewareResolver()),
+        new ResponsePreparer($psr17),
+        $resetter,
+    );
+
+    try {
+        expect($app->run())->toBe(1)
+            ->and($worker->statuses)->toBe([400])
+            ->and($resetter->resetCalls)->toBe(1)
+            ->and(ob_get_level())->toBe($baseline)
+            ->and($_SERVER)->toBe($server);
+    } finally {
+        while (ob_get_level() > $baseline) {
+            ob_end_clean();
+        }
+        $_SERVER = $server;
+    }
 });
 
 it('terminates a dirty worker after reset failure', function (): void {

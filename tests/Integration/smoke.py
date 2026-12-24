@@ -24,7 +24,7 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def exercise(chunk_size):
+def exercise(chunk_size, buffer_unknown_size=False):
     with tempfile.TemporaryDirectory(prefix="componenta-rr-") as tmp:
         root = Path(tmp)
         (root / "bin").mkdir()
@@ -57,7 +57,8 @@ logs:
         with log_path.open("wb") as log:
             server = subprocess.Popen(
                 [str(RR), "serve", "-c", ".rr.yaml"], cwd=root,
-                env={**os.environ, "SMOKE_CHUNK_SIZE": str(chunk_size)},
+                env={**os.environ, "SMOKE_CHUNK_SIZE": str(chunk_size),
+                     "SMOKE_BUFFER_UNKNOWN_SIZE": str(int(buffer_unknown_size))},
                 stdout=log, stderr=log,
             )
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -89,6 +90,14 @@ logs:
 
                 pid = startup[1]["x-worker-pid"]
                 assert startup[2] == b"abcdef"
+                if buffer_unknown_size:
+                    check("/broken-unknown", 200, b"", method="HEAD")
+                    check("/broken-unknown", 500, b"")
+                    check("/oversized", 500, b"")
+                    assert check("/full", 200, b"abcdef")["x-worker-pid"] == pid
+                    print(f"chunk_size={chunk_size} finite_unknown=500 oversized=500 pid_reused={pid}", flush=True)
+                    return
+
                 assert check("/full", 200, b"abcdef")["content-length"] == "6"
                 assert check("/full", 200, b"", method="HEAD")["content-length"] == "6"
                 assert check("/partial", 206, b"abc")["content-range"] == "bytes 10-12/20"
@@ -234,5 +243,6 @@ logs:
                     server.wait()
 
 
+exercise(8192, buffer_unknown_size=True)
 for chunk_size in (0, 8192):
     exercise(chunk_size)

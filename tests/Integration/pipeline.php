@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Componenta\App\RoadRunner\Tests\Fixture\CallableMiddleware;
 use Componenta\App\RoadRunner\Tests\Fixture\FailingReadStream;
+use Componenta\App\RoadRunner\Tests\Fixture\NonSeekableStream;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\Stream;
 use Psr\Http\Message\ServerRequestInterface;
@@ -63,6 +64,7 @@ $app->pipe(new CallableMiddleware(static function (ServerRequestInterface $reque
     return match ($path) {
         '/full' => new Response(200, $headers, 'abcdef'),
         '/interim' => new Response(103, ['Link' => '</style.css>; rel=preload']),
+        '/oversized' => new Response(200, $headers, new NonSeekableStream(Stream::create(str_repeat('x', 8194)))),
         '/broken-known' => new Response(200, $headers, new FailingReadStream(16384)),
         '/broken-unknown' => new Response(200, $headers, new FailingReadStream(null)),
         '/partial' => new Response(206, $headers + ['Content-Range' => 'bytes 10-12/20'], 'abc'),

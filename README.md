@@ -14,7 +14,7 @@ A Russian guide is available in [README.ru.md](README.ru.md).
 ## Installation
 
 ```bash
-composer require componenta/app-roadrunner:^4.0
+composer require componenta/app-roadrunner:^4.0.3
 composer require --dev spiral/roadrunner-cli:^2.7
 vendor/bin/rr get-binary
 ```
@@ -55,6 +55,9 @@ Start the server:
 
 The worker factories use `Componenta\Config\ContainerValue` from `componenta/config ^4.1`. `service()` checks the requested class or interface. Custom resetter IDs are checked against `RequestResetterInterface`.
 
+Use `Componenta\App\AppFactoryInterface` to resolve the shared factory. Remove
+any explicit registration of `Componenta\App\RoadRunner\AppFactory` when upgrading.
+
 The provider configures the HTTP runtime service. The shared application factory
 resolves the service registered for the HTTP scope. It creates the RoadRunner
 application when `RR_MODE=http` and resolves the ordinary SAPI application otherwise.
@@ -83,15 +86,17 @@ The worker shares middleware registration with `componenta/app-http ^4.1`.
 Each application keeps its own list. Equal priorities preserve registration
 order across runs, and resolution errors identify the caller of `App::pipe()`.
 
-An unhandled pipeline exception becomes an empty generic `500` response. Invalid
-RoadRunner request data becomes an empty generic `400`. A transport or cleanup
-failure exits the worker with code `1`, allowing RoadRunner to replace a process
-whose state is no longer trusted.
+The container resolves application dependencies and PSR-17 factories before
+starting the transport. Invalid request data produces an empty `400`. If the
+pipeline or response preparation fails, the worker sends an empty `500`.
+Every request goes through cleanup once, including these error paths. A
+failure during transmission, object release or reset ends the worker with
+exit code `1`. The worker never attempts a second response.
 
 ## Request state
 
-Mutable shared services register an explicit resetter. DI 5 has no current-user
-provider; applications own user context and its cleanup:
+Applications own the user context and register a resetter for each mutable
+shared service. The following example clears the tenant after every request.
 
 ```php
 namespace App\Infrastructure\Reset;
@@ -139,6 +144,8 @@ return [
     'roadrunner' => [
         'http' => [
             'chunk_size' => 0,
+            'buffer_unknown_size' => false,
+            'max_buffer_bytes' => 67_108_864,
         ],
         'worker' => [
             'intercept_side_effects' => true,
@@ -148,10 +155,17 @@ return [
 ];
 ```
 
-- `roadrunner.http.chunk_size` controls RoadRunner's streamed PSR-7 response
-  mode. The default `0` lets the official worker materialize the body and also
-  supports non-seekable PSR-7 streams. A positive value requires rewindable
-  response bodies.
+- `roadrunner.http.chunk_size` defaults to `0`. The worker reads the whole
+  source before sending any bytes. It can then send a large body in multiple
+  frames. A positive value streams the response in chunks up to that size.
+- `roadrunner.http.buffer_unknown_size` defaults to `false`. Set it to `true`
+  with a positive chunk size when all unknown-size bodies are finite and
+  must be read successfully before sending headers. Known-size files can
+  still stream directly.
+- `roadrunner.http.max_buffer_bytes` is a positive per-body limit in bytes.
+  The default is 64 MiB. Increase it for larger buffered responses. It
+  does not limit direct streaming. The temporary stream spills to disk at
+  2 MiB. Allow space in PHP's temporary directory for each active worker.
 - `roadrunner.worker.intercept_side_effects` protects the Goridge protocol from
   accidental PHP output to stdout.
 - `roadrunner.resetters` is an ordered list of container service ids implementing
@@ -173,7 +187,20 @@ A `206` response must already contain the selected range in its PSR-7 body. The
 preparer transfers that body without applying the representation offset again.
 It preserves explanatory bodies on `416` responses and suppresses content on `205`.
 
-To use `X-Sendfile`, enable RoadRunner's sendfile middleware:
+Both modes buffer non-seekable bodies from the current cursor. They also
+buffer seekable bodies of unknown size when a `Content-Length` needs checking.
+With `chunk_size = 8192` and `buffer_unknown_size = true` the preparer reads
+all other unknown-size bodies too. A source failure or overflow during this
+step produces an empty `500`. After successful cleanup the same worker can
+serve another request.
+
+For an open-ended seekable stream, use a positive chunk size and leave
+`buffer_unknown_size` off. Once the first chunk has been sent, the HTTP
+status cannot change. A late read failure causes worker replacement, but
+a client without a known length may accept a truncated `200`. Keep
+`chunk_size = 0` when every source must be read in full before transmission.
+
+The following configuration enables RoadRunner's sendfile middleware.
 
 ```yaml
 http:

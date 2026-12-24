@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Componenta\App\RoadRunner\Worker;
 
 use Componenta\App\RoadRunner\ConfigKey;
+use Componenta\App\RoadRunner\Http\ResponseBodyBuffer;
 use Componenta\Config\ConfigPath;
 use Componenta\Config\ContainerValue;
 use InvalidArgumentException;
@@ -29,19 +30,19 @@ final readonly class Psr7WorkerFactory
             ));
         }
 
-        $worker = Worker::create(
-            interceptSideEffects: $config->bool(
-                new ConfigPath(ConfigKey::WORKER_INTERCEPT_SIDE_EFFECTS),
-                true,
-            ),
+        $intercept = $config->bool(new ConfigPath(ConfigKey::WORKER_INTERCEPT_SIDE_EFFECTS), true);
+        $requests = $container->service(ServerRequestFactoryInterface::class);
+        $streams = $container->service(StreamFactoryInterface::class);
+        $uploads = $container->service(UploadedFileFactoryInterface::class);
+
+        $buffer = new ResponseBodyBuffer(
+            $streams,
+            $config->int(new ConfigPath(ConfigKey::HTTP_MAX_BUFFER_BYTES), ResponseBodyBuffer::DEFAULT_MAX_BYTES),
         );
 
-        $http = new PSR7Worker(
-            $worker,
-            $container->service(ServerRequestFactoryInterface::class),
-            $container->service(StreamFactoryInterface::class),
-            $container->service(UploadedFileFactoryInterface::class),
-        );
-        return new Psr7WorkerAdapter($http, $chunkSize);
+        // Creating the worker installs process-wide output handlers.
+        $worker = Worker::create(interceptSideEffects: $intercept);
+
+        return new Psr7WorkerAdapter(new PSR7Worker($worker, $requests, $streams, $uploads), $chunkSize, $buffer);
     }
 }

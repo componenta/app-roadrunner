@@ -12,6 +12,7 @@ use Componenta\App\Server\RegistersMiddleware;
 use Componenta\Config\ContainerValue;
 use Componenta\Http\Middleware\MiddlewareFactory;
 use Componenta\Http\Middleware\PipelineFactoryInterface;
+use Componenta\Http\Middleware\PipelineInterface;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\NotFoundExceptionInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
@@ -49,74 +50,53 @@ final class App implements HttpApplicationInterface
         GlobalState::cacheServerVars();
 
         while (true) {
-            try {
-                $request = $this->worker->waitRequest();
-            } catch (JsonException | InvalidArgumentException $exception) {
-                // Request decoding or PSR-7 validation failed after receipt.
-                $this->report($exception);
-                unset($exception);
-
-                $responded = $this->respondWithStatus(400, 'Bad Request');
-                $reset = $this->resetSafely($outputBuffers, $serverBaseline);
-
-                if (!$responded || !$reset) {
-                    return 1;
-                }
-
-                continue;
-            } catch (Throwable $exception) {
-                // A failed receive may mean that there is no pending request
-                // or the relay is no longer synchronized. Do not write a frame.
-                $this->report($exception);
-                unset($exception);
-                $this->resetSafely($outputBuffers, $serverBaseline);
-
-                return 1;
-            }
-
-            if ($request === null) {
-                $_SERVER = $serverBaseline;
-                return null;
-            }
-
-            $response = null;
-            $terminate = false;
+            $request = $response = null;
+            $terminate = $stopped = false;
 
             try {
                 try {
-                    $response = $pipeline->handle($request);
-                } catch (Throwable $exception) {
+                    $request = $this->worker->waitRequest();
+                } catch (JsonException | InvalidArgumentException $exception) {
+                    // Only decoding and PSR-7 validation failures have a pending request.
                     $this->report($exception);
                     unset($exception);
-                    $response = $this->createStatusResponse(500, 'Internal Server Error');
+                    $response = $this->responseFactory->createResponse(400, 'Bad Request');
                 }
 
-                if ($response === null || !$this->prepareAndRespondSafely($request, $response)) {
-                    $terminate = true;
+                if ($request !== null) {
+                    $response = $this->prepareResponse($request, $pipeline);
+                } elseif ($response === null) {
+                    // Normal worker stop. No request was received to reset.
+                    $stopped = true;
+                    return null;
                 }
+
+                $this->worker->respond($response);
             } catch (Throwable $exception) {
-                // A response may already have been sent. Never attempt a
-                // second response after an unexpected lifecycle failure.
+                // There may be no pending request, or a reply may already be on the wire.
+                // Never send another frame on this path.
                 $this->report($exception);
-                unset($exception);
                 $terminate = true;
             } finally {
-                if (!$this->releaseSafely($request)) {
-                    $terminate = true;
-                }
-
-                if (!$this->releaseSafely($response)) {
-                    $terminate = true;
-                }
-
-                if (!$this->resetSafely($outputBuffers, $serverBaseline)) {
-                    $terminate = true;
+                if ($stopped) {
+                    $_SERVER = $serverBaseline;
+                } else {
+                    if (isset($exception)) {
+                        $this->releaseSafely($exception);
+                    }
+                    if (!$this->releaseSafely($request)) {
+                        $terminate = true;
+                    }
+                    if (!$this->releaseSafely($response)) {
+                        $terminate = true;
+                    }
+                    if (!$this->resetSafely($outputBuffers, $serverBaseline)) {
+                        $terminate = true;
+                    }
                 }
             }
 
             if ($terminate) {
-                // A non-zero process exit lets RoadRunner discard a worker
-                // whose transport or request state can no longer be trusted.
                 return 1;
             }
         }
@@ -129,12 +109,13 @@ final class App implements HttpApplicationInterface
     public static function createFromContainer(ContainerValue $container): self
     {
         return new self(
-            $container->service(PSR7WorkerInterface::class),
-            $container->service(ResponseFactoryInterface::class),
-            $container->service(PipelineFactoryInterface::class),
-            $container->service(MiddlewareFactory::class),
-            $container->service(ResponsePreparer::class),
-            $container->service(RequestResetterInterface::class),
+            responseFactory: $container->service(ResponseFactoryInterface::class),
+            pipelineFactory: $container->service(PipelineFactoryInterface::class),
+            middlewareFactory: $container->service(MiddlewareFactory::class),
+            responsePreparer: $container->service(ResponsePreparer::class),
+            resetter: $container->service(RequestResetterInterface::class),
+            // Start the transport only after application dependencies have resolved.
+            worker: $container->service(PSR7WorkerInterface::class),
         );
     }
 
@@ -150,55 +131,21 @@ final class App implements HttpApplicationInterface
         }
     }
 
-    private function respondWithStatus(int $status, string $reasonPhrase): bool
-    {
-        $response = $this->createStatusResponse($status, $reasonPhrase);
-
-        return $response !== null && $this->respondSafely($response);
-    }
-
-    private function createStatusResponse(int $status, string $reasonPhrase): ?ResponseInterface
-    {
-        try {
-            return $this->responseFactory->createResponse($status, $reasonPhrase);
-        } catch (Throwable $exception) {
-            $this->report($exception);
-            return null;
-        }
-    }
-
-    private function prepareAndRespondSafely(
+    private function prepareResponse(
         ServerRequestInterface $request,
-        ResponseInterface $response,
-    ): bool {
+        PipelineInterface $pipeline,
+    ): ResponseInterface {
         try {
+            $response = $pipeline->handle($request);
             if ($response->getStatusCode() < 200) {
-                // The worker sends a single final response for each request.
                 throw new InvalidArgumentException('The HTTP application must return a final response.');
             }
 
-            $response = $this->responsePreparer->prepare($request, $response);
+            return $this->responsePreparer->prepare($request, $response);
         } catch (Throwable $exception) {
+            // Nothing has been sent yet. A clean worker can serve the next request.
             $this->report($exception);
-            unset($exception);
-
-            // Response preparation is application/output failure, not proof
-            // that the Goridge transport is corrupt. Send a minimal generic
-            // response directly and keep the worker only when cleanup succeeds.
-            return $this->respondWithStatus(500, 'Internal Server Error');
-        }
-
-        return $this->respondSafely($response);
-    }
-
-    private function respondSafely(ResponseInterface $response): bool
-    {
-        try {
-            $this->worker->respond($response);
-            return true;
-        } catch (Throwable $exception) {
-            $this->report($exception);
-            return false;
+            return $this->responseFactory->createResponse(500, 'Internal Server Error');
         }
     }
 

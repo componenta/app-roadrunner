@@ -1,6 +1,22 @@
 # Verification
 
-Verification date: 2026-08-03
+## 2026-12-23 · Local package verification
+
+- PHP 8.5.13 and 8.6.0 on Windows x64 and PHP 8.5.14 on Windows x86 each
+  passed 124 Pest tests with 352 assertions and no skips. Both x64 runs
+  passed PHPStan at level max, syntax checks and strict Composer validation.
+- The [HTTP suite](tests/Integration/smoke.py) ran with PHP 8.5.13 and
+  RoadRunner 3.3.2 on Linux x86-64. Both chunk sizes, 0 and 8192, completed
+  10,000 requests after warm-up. The 16 MiB responses matched the source
+  checksum. Peak PHP allocation for the file was 10 MiB and 8 MiB respectively.
+- With a positive chunk size and `buffer_unknown_size` enabled, a late
+  read failure in an unknown-size body and a buffer overflow each produced
+  an empty `500`. The next request succeeded in the same worker.
+- With direct streaming, the client detected truncation when the length
+  was known. Without a length, the same failure looked like a complete
+  `200` with 8192 bytes. See [response transport](README.md#response-transport).
+
+## Historical verification from 2026-08-03
 
 Environment:
 

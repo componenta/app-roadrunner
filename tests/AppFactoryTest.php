@@ -30,6 +30,7 @@ use Componenta\App\Server\ConfigKey as HttpConfigKey;
 use Componenta\App\Server\HttpApplicationInterface;
 use Componenta\Config\Config;
 use Componenta\Config\ContainerValue;
+use Componenta\Config\Environment;
 use Componenta\Http\EmitterInterface;
 use Componenta\Http\Middleware\MiddlewareFactory;
 use Componenta\Http\Middleware\PipelineFactory;
@@ -40,7 +41,10 @@ use Nyholm\Psr7\ServerRequest;
 use Nyholm\Psr7Server\ServerRequestCreatorInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestFactoryInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\UploadedFileFactoryInterface;
 use Spiral\RoadRunner\Http\PSR7WorkerInterface;
 
 function roadRunnerAppFactoryServices(): array
@@ -144,7 +148,91 @@ it('declares each integration service with its actual creation strategy', functi
             ResponsePreparer::class,
         ])
         ->and($dependencies)->not->toHaveKey('autowires')
-        ->and($config['roadrunner']['http']['chunk_size'])->toBe(0);
+        ->and($config['roadrunner']['http']['chunk_size'])->toBe(0)
+        ->and($config['roadrunner']['http']['buffer_unknown_size'])->toBeFalse()
+        ->and($config['roadrunner']['http']['max_buffer_bytes'])->toBe(67_108_864)
+        ->and((require dirname(__DIR__) . '/resources/config/autoload/roadrunner.global.php')['roadrunner'])
+        ->toBe($config['roadrunner']);
+});
+
+function expectRoadRunnerOutputUnchanged(Closure $check): void
+{
+    $server = $_SERVER;
+    $baseline = ob_get_level();
+    try {
+        $_SERVER['RR_RELAY'] = 'pipes';
+        $check();
+        expect(ob_get_level())->toBe($baseline);
+    } finally {
+        $_SERVER = $server;
+        while (ob_get_level() > $baseline) {
+            ob_end_clean();
+        }
+    }
+}
+
+it('rejects invalid HTTP buffer limits before installing the transport', function (int $limit): void {
+    $factory = new Psr17Factory();
+    $container = new ContainerValue(
+        new ServiceContainer([
+            ServerRequestFactoryInterface::class => $factory,
+            StreamFactoryInterface::class => $factory,
+            UploadedFileFactoryInterface::class => $factory,
+        ]),
+        new Config(['roadrunner' => ['http' => ['max_buffer_bytes' => $limit]]], new Environment([])),
+    );
+
+    expectRoadRunnerOutputUnchanged(static function () use ($container): void {
+        expect(fn () => (new Psr7WorkerFactory())($container))
+            ->toThrow(InvalidArgumentException::class, 'RoadRunner response buffer limit must be positive.');
+    });
+})->with([0, -1]);
+
+it('leaves output untouched when a required PSR-17 factory is missing', function (): void {
+    $factory = new Psr17Factory();
+    $container = new ContainerValue(
+        new ServiceContainer([
+            ServerRequestFactoryInterface::class => $factory,
+            StreamFactoryInterface::class => $factory,
+        ]),
+        new Config([], new Environment([])),
+    );
+
+    expectRoadRunnerOutputUnchanged(static function () use ($container): void {
+        expect(fn () => (new Psr7WorkerFactory())($container))
+            ->toThrow(RuntimeException::class, UploadedFileFactoryInterface::class);
+    });
+});
+
+it('does not install the transport when application initialization fails', function (): void {
+    $psr17 = new Psr17Factory();
+    $services = [
+        ResponseFactoryInterface::class => $psr17,
+        ServerRequestFactoryInterface::class => $psr17,
+        StreamFactoryInterface::class => $psr17,
+        UploadedFileFactoryInterface::class => $psr17,
+        PipelineFactoryInterface::class => new PipelineFactory(),
+        MiddlewareFactory::class => new MiddlewareFactory(new PassthroughMiddlewareResolver()),
+    ];
+    $composition = (new \Componenta\Config\ConfigFactory())->create(
+        new Environment([]),
+        new ConfigProvider(),
+        static fn (): array => [
+            'dependencies' => [
+                'factories' => array_map(static fn (object $service): Closure => static fn () => $service, $services),
+            ],
+            'roadrunner' => ['resetters' => [RequestResetterInterface::class]],
+        ],
+    );
+    $container = (new \Componenta\DI\ContainerFactory())->create($composition->config, $composition->dependencies);
+
+    expectRoadRunnerOutputUnchanged(static function () use ($container): void {
+        expect(fn () => RoadRunnerApp::createFromContainer($container))
+            ->toThrow(function (\Componenta\DI\Exception\ResolutionException $failure): void {
+                expect($failure->getPrevious())->toBeInstanceOf(InvalidArgumentException::class)
+                    ->and($failure->getPrevious()->getMessage())->toContain('aggregate service');
+            });
+    });
 });
 
 it('uses the shared app factory regardless of provider merge order', function (): void {

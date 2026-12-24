@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Run request cleanup once even if releasing a bad-request response fails.
+  Resolve application and PSR-17 dependencies before starting the transport.
+- Read buffered responses in bounded blocks and spill large bodies to a
+  temporary stream. The new `roadrunner.http.max_buffer_bytes` limit defaults
+  to 64 MiB. Increase it for larger buffered bodies.
+- Added `roadrunner.http.buffer_unknown_size` for finite bodies of unknown
+  length in streaming mode. It is off by default.
+
+- Removed the redundant `Componenta\App\RoadRunner\AppFactory` wrapper.
+  Resolve `Componenta\App\AppFactoryInterface` and register the RoadRunner
+  configuration provider to select the HTTP runtime.
+
 ## 1.1.0 - 2026-08-09
 
 - Declared stable compatibility with Componenta App 2, Config 2, and DI 3 while

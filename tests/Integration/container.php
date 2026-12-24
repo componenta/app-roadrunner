@@ -46,6 +46,7 @@ $services = [
     PathResolverInterface::class => new PathResolver(dirname(__DIR__)),
     SmokeRequestState::class => new SmokeRequestState(),
 ];
+$bufferUnknownSize = getenv('SMOKE_BUFFER_UNKNOWN_SIZE') === '1';
 $composition = (new ConfigFactory())->create(
     new Environment([]),
     new AppConfigProvider(),
@@ -56,7 +57,11 @@ $composition = (new ConfigFactory())->create(
             'factories' => array_map(static fn (object $service): Closure => static fn (): object => $service, $services),
         ],
         'roadrunner' => [
-            'http' => ['chunk_size' => (int) getenv('SMOKE_CHUNK_SIZE')],
+            'http' => [
+                'chunk_size' => (int) getenv('SMOKE_CHUNK_SIZE'),
+                'buffer_unknown_size' => $bufferUnknownSize,
+                ...($bufferUnknownSize ? ['max_buffer_bytes' => 8193] : []),
+            ],
             'resetters' => [SmokeRequestState::class],
         ],
     ],

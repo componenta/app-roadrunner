@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\App\RoadRunner\Worker;
 
+use Componenta\App\RoadRunner\Http\ResponseBodyBuffer;
 use Generator;
 use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
@@ -22,9 +23,12 @@ use Throwable;
  */
 final readonly class Psr7WorkerAdapter implements PSR7WorkerInterface
 {
+    private const int BUFFERED_FRAME_BYTES = 65_536;
+
     public function __construct(
         private PSR7Worker $worker,
         private int $chunkSize,
+        private ResponseBodyBuffer $buffer,
     ) {
         if ($chunkSize < 0) {
             throw new InvalidArgumentException('RoadRunner HTTP chunk size must not be negative.');
@@ -51,15 +55,23 @@ final readonly class Psr7WorkerAdapter implements PSR7WorkerInterface
             return;
         }
 
-        if ($this->chunkSize === 0) {
-            $http->respond($status, $this->readBody($response->getBody()), $response->getHeaders());
-            return;
+        $body = $response->getBody();
+        $chunkSize = $this->chunkSize;
+        if ($chunkSize === 0) {
+            $body = $this->buffer->read($body);
+            if (is_string($body)) {
+                $http->respond($status, $body, $response->getHeaders());
+                return;
+            }
+
+            // The source is fully verified. Limit the size of each transport frame.
+            $chunkSize = self::BUFFERED_FRAME_BYTES;
         }
 
         $failure = null;
         $http->respond(
             $status,
-            $this->chunks($response->getBody(), $failure),
+            $this->chunks($body, $chunkSize, $failure),
             $response->getHeaders(),
         );
 
@@ -68,26 +80,6 @@ final readonly class Psr7WorkerAdapter implements PSR7WorkerInterface
         if ($failure !== null) {
             throw $failure;
         }
-    }
-
-    private function readBody(StreamInterface $body): string
-    {
-        $size = null;
-        if ($body->isSeekable()) {
-            $body->rewind();
-            $size = $body->getSize();
-        }
-
-        // __toString() must not throw under PSR-7 and can hide I/O failures.
-        $contents = $body->getContents();
-
-        if ($size !== null) {
-            $this->verifySize($size, strlen($contents));
-        } elseif (!$body->eof()) {
-            throw new RuntimeException('RoadRunner response stream ended before EOF.');
-        }
-
-        return $contents;
     }
 
     private function verifySize(int $expected, int $actual): void
@@ -107,14 +99,14 @@ final readonly class Psr7WorkerAdapter implements PSR7WorkerInterface
     }
 
     /** @return Generator<int, string, mixed, string> */
-    private function chunks(StreamInterface $body, ?Throwable &$failure): Generator
+    private function chunks(StreamInterface $body, int $chunkSize, ?Throwable &$failure): Generator
     {
         try {
             $body->rewind();
             $size = $body->getSize();
             $readBytes = 0;
             while (!$body->eof()) {
-                $chunk = $body->read($this->chunkSize);
+                $chunk = $body->read($chunkSize);
 
                 if ($chunk === '') {
                     if (!$this->isAtEnd($body)) {

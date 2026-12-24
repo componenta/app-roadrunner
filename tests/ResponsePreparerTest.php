@@ -3,16 +3,16 @@
 declare(strict_types=1);
 
 use Componenta\App\RoadRunner\Http\ResponsePreparer;
+use Componenta\App\RoadRunner\Tests\Fixture\FailingReadStream;
 use Componenta\App\RoadRunner\Tests\Fixture\FakeBinaryWorker;
 use Componenta\App\RoadRunner\Tests\Fixture\NonSeekableStream;
-use Componenta\App\RoadRunner\Worker\Psr7WorkerAdapter;
+use Componenta\Stdlib\Exception\StreamReadException;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
 use Nyholm\Psr7\Stream;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
-use Spiral\RoadRunner\Http\PSR7Worker;
 
 it('preserves SAPI semantics for full, HEAD and bodyless responses', function (): void {
     $factory = new Psr17Factory();
@@ -130,7 +130,7 @@ it('is compatible with the official RoadRunner chunked PSR-7 transport', functio
     $psr17 = new Psr17Factory();
     $preparer = new ResponsePreparer($psr17);
     $binaryWorker = new FakeBinaryWorker();
-    $worker = new Psr7WorkerAdapter(new PSR7Worker($binaryWorker, $psr17, $psr17, $psr17), 2);
+    $worker = $binaryWorker->adapter(2);
 
     $worker->respond($preparer->prepare(
         new ServerRequest('GET', '/'),
@@ -173,7 +173,7 @@ it('rejects a non-seekable stream that makes no progress before EOF', function (
     expect(fn () => (new ResponsePreparer(new Psr17Factory()))->prepare(
         new ServerRequest('GET', '/'),
         new Response(200, [], new NonSeekableStream($source)),
-    ))->toThrow(RuntimeException::class, 'RoadRunner response stream made no progress before EOF.');
+    ))->toThrow(StreamReadException::class, 'Stream read made no progress before EOF.');
 });
 
 it('accepts an empty read when the stream has reached EOF', function (): void {
@@ -279,9 +279,8 @@ it('never sends content length together with transfer encoding', function (strin
 ]);
 
 it('propagates a stream read failure after a chunk has been sent', function (): void {
-    $factory = new Psr17Factory();
     $binary = new FakeBinaryWorker();
-    $worker = new Psr7WorkerAdapter(new PSR7Worker($binary, $factory, $factory, $factory), 2);
+    $worker = $binary->adapter(2);
     $source = $this->createStub(\Psr\Http\Message\StreamInterface::class);
     $source->method('eof')->willReturn(false);
     $reads = 0;
@@ -298,9 +297,8 @@ it('propagates a stream read failure after a chunk has been sent', function (): 
 });
 
 it('sends informational responses without a generator even when chunking is enabled', function (): void {
-    $factory = new Psr17Factory();
     $binary = new FakeBinaryWorker();
-    $worker = new Psr7WorkerAdapter(new PSR7Worker($binary, $factory, $factory, $factory), 2);
+    $worker = $binary->adapter(2);
 
     $worker->respond(new Response(103));
 
@@ -309,12 +307,13 @@ it('sends informational responses without a generator even when chunking is enab
 });
 
 it('does not conceal a buffered response read failure behind stream string conversion', function (): void {
-    $factory = new Psr17Factory();
     $binary = new FakeBinaryWorker();
-    $worker = new Psr7WorkerAdapter(new PSR7Worker($binary, $factory, $factory, $factory), 0);
+    $worker = $binary->adapter(0);
     $source = $this->createStub(\Psr\Http\Message\StreamInterface::class);
     $source->method('isSeekable')->willReturn(true);
-    $source->method('getContents')->willThrowException(new RuntimeException('buffered read failed'));
+    $source->method('getSize')->willReturn(3);
+    $source->method('isReadable')->willReturn(true);
+    $source->method('read')->willThrowException(new RuntimeException('buffered read failed'));
 
     expect(fn () => $worker->respond(new Response(200, [], $source)))
         ->toThrow(RuntimeException::class, 'buffered read failed');
@@ -322,9 +321,8 @@ it('does not conceal a buffered response read failure behind stream string conve
 });
 
 it('transmits the complete seekable body in buffered mode even when the cursor is advanced', function (): void {
-    $factory = new Psr17Factory();
     $binary = new FakeBinaryWorker();
-    $worker = new Psr7WorkerAdapter(new PSR7Worker($binary, $factory, $factory, $factory), 0);
+    $worker = $binary->adapter(0);
     $body = Stream::create('abcdef');
     $body->read(2);
 
@@ -427,6 +425,15 @@ it('preserves a correct declared length when the original seekable body size is 
         ->and($prepared->getBody()->getContents())->toBe('abcdef');
 });
 
+it('detects a late read failure before returning a finite unknown-size response when requested', function (): void {
+    $preparer = new ResponsePreparer(new Psr17Factory(), bufferUnknownSize: true);
+
+    expect(fn () => $preparer->prepare(
+        new ServerRequest('GET', '/'),
+        new Response(200, [], new FailingReadStream(null)),
+    ))->toThrow(RuntimeException::class, 'intentional stream read failure');
+});
+
 it('does not read an unknown-size seekable body without a declared length', function (): void {
     $source = $this->createStub(\Psr\Http\Message\StreamInterface::class);
     $source->method('isSeekable')->willReturn(true);
@@ -458,6 +465,37 @@ it('suppresses content only for the case-sensitive HEAD method', function (strin
     'mixed-case extension method' => ['Head', 'abcdef'],
 ]);
 
+it('buffers exactly the limit from the start of a finite unknown-size stream', function (array $headers, string $length): void {
+    $preparer = new ResponsePreparer(new Psr17Factory(), bufferUnknownSize: true, maxBufferBytes: 3);
+    $body = Stream::create('abc');
+    $body->read(1);
+    $source = $this->createStub(StreamInterface::class);
+    $source->method('isReadable')->willReturn(true);
+    $source->method('isSeekable')->willReturn(true);
+    $source->method('getSize')->willReturn(null);
+    $source->method('rewind')->willReturnCallback($body->rewind(...));
+    $source->method('eof')->willReturnCallback($body->eof(...));
+    $source->method('read')->willReturnCallback($body->read(...));
+
+    $result = $preparer->prepare(new ServerRequest('GET', '/'), new Response(200, $headers, $source));
+
+    expect($result->getBody()->getContents())->toBe('abc')
+        ->and($result->getHeaderLine('Content-Length'))->toBe($length)
+        ->and($result->getHeaderLine('Transfer-Encoding'))->toBe($headers['Transfer-Encoding'] ?? '');
+})->with([
+    'measured length' => [[], '3'],
+    'transfer encoding takes priority' => [['Transfer-Encoding' => 'chunked'], ''],
+]);
+
+it('stops copying a non-seekable body at the first byte over the configured limit', function (): void {
+    $source = new NonSeekableStream(Stream::create('abcdef'));
+    $preparer = new ResponsePreparer(new Psr17Factory(), maxBufferBytes: 3);
+
+    expect(fn () => $preparer->prepare(new ServerRequest('GET', '/'), new Response(200, [], $source)))
+        ->toThrow(LengthException::class, 'RoadRunner response exceeds the buffer limit of 3 bytes.');
+    expect($source->tell())->toBe(4);
+});
+
 it('buffers every byte when the response destination accepts short writes', function (): void {
     $backing = Stream::create('');
     $target = $this->createStub(StreamInterface::class);
@@ -468,7 +506,7 @@ it('buffers every byte when the response destination accepts short writes', func
     $target->method('rewind')->willReturnCallback($backing->rewind(...));
     $target->method('getContents')->willReturnCallback($backing->getContents(...));
     $factory = $this->createStub(StreamFactoryInterface::class);
-    $factory->method('createStream')->willReturn($target);
+    $factory->method('createStreamFromFile')->willReturn($target);
     $payload = "abc\x00def";
 
     $prepared = (new ResponsePreparer($factory))->prepare(
@@ -488,7 +526,7 @@ it('fails buffering if the destination returns an invalid written byte count', f
         static fn (string $bytes): int => $overreports ? strlen($bytes) + 1 : 0,
     );
     $factory = $this->createStub(StreamFactoryInterface::class);
-    $factory->method('createStream')->willReturn($target);
+    $factory->method('createStreamFromFile')->willReturn($target);
 
     expect(fn () => (new ResponsePreparer($factory))->prepare(
         new ServerRequest('GET', '/'),

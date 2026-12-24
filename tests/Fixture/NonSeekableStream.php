@@ -9,7 +9,14 @@ use RuntimeException;
 
 final readonly class NonSeekableStream implements StreamInterface
 {
-    public function __construct(private StreamInterface $stream) {}
+    public function __construct(private StreamInterface $stream, private ?\Closure $onRelease = null) {}
+
+    public function __destruct()
+    {
+        if ($this->onRelease !== null) {
+            ($this->onRelease)();
+        }
+    }
 
     public function __toString(): string { return ''; }
     public function close(): void { $this->stream->close(); }
